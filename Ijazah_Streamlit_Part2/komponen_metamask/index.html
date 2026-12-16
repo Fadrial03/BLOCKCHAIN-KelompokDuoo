@@ -89,7 +89,7 @@ a{color:var(--blue);font-weight:700}
   async function publish(accs) {
     var eth = getEth(), cid = null;
     try { cid = parseInt(await eth.request({ method: "eth_chainId" }), 16); } catch (e) {}
-    var v = { address: (accs && accs[0]) || null, chainId: cid };
+    var v = { address: (accs && accs[0]) || null, chainId: cid, accounts: (accs || []).slice(0, 20) };
     var s = JSON.stringify(v);
     drawConnect(v);
     if (s === lastPublished) return;

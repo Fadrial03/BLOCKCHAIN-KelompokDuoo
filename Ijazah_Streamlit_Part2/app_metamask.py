@@ -384,9 +384,17 @@ def pakai_alamat_deploy():
 # =========================================================
 # METAMASK: jembatan Python <-> browser
 # =========================================================
-CHAIN_ID = int(_cfg("CHAIN_ID", "31337") or 31337)
+def _int(x, bawaan=0):
+    try:
+        return int(str(x).strip())
+    except (ValueError, TypeError):
+        return bawaan
+
+
+# Nama Secrets mengikuti modul praktikum: SEPOLIA_RPC_URL + CONTRACT_ADDRESS (RPC_URL juga diterima)
+CHAIN_ID = _int(_cfg("CHAIN_ID", "11155111" if _cfg("SEPOLIA_RPC_URL") else "31337"), 31337)
 CHAIN_HEX = hex(CHAIN_ID)
-CHAIN_NAMA = _cfg("CHAIN_NAMA", "Hardhat Local")
+CHAIN_NAMA = _cfg("CHAIN_NAMA", "Sepolia" if CHAIN_ID == 11155111 else "Hardhat Local")
 _DIR_KOMPONEN = Path(__file__).parent / "komponen_metamask"
 if not (_DIR_KOMPONEN / "index.html").exists():
     st.error("Folder komponen_metamask/ (berisi index.html) tidak ditemukan. Letakkan di folder yang sama dengan app_metamask.py.")
@@ -423,7 +431,7 @@ except Exception as e:
     st.stop()
 
 # RPC_URL dipakai SERVER saja dan boleh memuat API key (simpan di Secrets, jangan di kode).
-RPC_URL = _cfg("RPC_URL", "http://127.0.0.1:8545")
+RPC_URL = _cfg("RPC_URL") or _cfg("SEPOLIA_RPC_URL") or "http://127.0.0.1:8545"
 LOKAL = urlparse(RPC_URL).hostname in ("127.0.0.1", "localhost")
 # RPC untuk BROWSER (MetaMask) harus publik tanpa API key, karena dikirim ke setiap pengunjung.
 _RPC_PUBLIK = {11155111: "https://ethereum-sepolia-rpc.publicnode.com"}
@@ -432,8 +440,8 @@ _u = urlparse(RPC_URL)
 RPC_TAMPIL = f"{_u.scheme}://{_u.netloc}"          # hanya host, tanpa path/query yang bisa berisi API key
 _EXPLORER_BAWAAN = {11155111: "https://sepolia.etherscan.io/tx/"}
 EXPLORER_TX = _cfg("EXPLORER_TX") or _EXPLORER_BAWAAN.get(CHAIN_ID, "")
-DEPLOY_BLOCK = int(_cfg("DEPLOY_BLOCK") or _baca_file_deployment().get("deployBlock", 0) or 0)
-LOG_CHUNK = int(_cfg("LOG_CHUNK", "0" if LOKAL else "2000") or 0)   # 0 = satu permintaan
+DEPLOY_BLOCK = _int(_cfg("DEPLOY_BLOCK") or _baca_file_deployment().get("deployBlock", 0))
+LOG_CHUNK = _int(_cfg("LOG_CHUNK", "0" if LOKAL else "2000"))   # 0 = satu permintaan
 TIMEOUT_TX = 60 if LOKAL else 240
 _ABI_KANDIDAT = [
     Path(__file__).parent / "abi" / "ValiditasIjazah.json",
@@ -485,6 +493,10 @@ with st.sidebar:
         if wallet and wallet.get("address"):
             akun = Web3.to_checksum_address(wallet["address"])
             chain_ok = wallet.get("chainId") == CHAIN_ID
+            try:
+                st.session_state["mm_akun_list"] = [Web3.to_checksum_address(x) for x in (wallet.get("accounts") or [wallet["address"]])]
+            except Exception:
+                st.session_state["mm_akun_list"] = [akun]
             saldo = w3.from_wei(w3.eth.get_balance(akun), "ether")
             st.markdown(f'<div class="addr">{akun}</div>', unsafe_allow_html=True)
             st.markdown(f'<div class="cap">Saldo: <b>{float(saldo):,.4f} ETH</b></div>', unsafe_allow_html=True)
@@ -633,6 +645,17 @@ def minta_tanda_tangan(fungsi, aksi: str):
     except Exception as e:
         st.error(f"Ditolak sebelum dikirim ke MetaMask: {jelaskan_error(e)}")
         return
+    try:   # akun tanpa ETH untuk gas = penyebab umum "Network fee" merah di MetaMask
+        harga = int(tx.get("maxFeePerGas") or tx.get("gasPrice") or 0)
+        if harga and w3.eth.get_balance(akun) < tx["gas"] * harga:
+            st.warning(
+                f"Saldo akun {akun[:8]}…{akun[-6:]} tidak cukup untuk biaya gas di {CHAIN_NAMA}. "
+                + ("Minta ETH testnet dari faucet Sepolia ke alamat ini (atau kirim sedikit dari akun lain), lalu coba lagi."
+                   if not LOKAL else "Pilih akun lain yang punya saldo.")
+            )
+            return
+    except Exception:
+        pass
     st.session_state["tx_hasil"] = None
     data_tx = {"from": akun, "to": tx["to"], "data": tx["data"], "gas": hex(tx["gas"]), "value": "0x0"}
     # kirim biaya gas secara eksplisit supaya MetaMask tidak bergantung pada estimasinya sendiri
@@ -645,7 +668,9 @@ def minta_tanda_tangan(fungsi, aksi: str):
     st.rerun()
 
 
+@st.dialog("Hasil transaksi")
 def tampilkan_hasil_tx(h: dict):
+    """Jendela pop-up sekali tampil: tutup dengan tombol X / Esc / klik di luar, tidak muncul lagi setelahnya."""
     if h["status"] == "berhasil":
         st.markdown(
             f'<div class="slip"><b>🎉 {esc(h["aksi"])}: berhasil dicatat di blockchain</b>'
@@ -661,16 +686,15 @@ def tampilkan_hasil_tx(h: dict):
         st.warning(f"{h['aksi']}: {h['pesan']}")
     else:
         st.error(f"{h['aksi']}: transaksi gagal. {h.get('pesan', '')}")
-    if st.button("Tutup", key="tutup_tx"):
-        st.session_state["tx_hasil"] = None
-        st.rerun()
+    st.caption("Tutup jendela ini dengan tombol X di pojok kanan atas atau tekan Esc.")
 
 
 def tampilkan_antrian_tx():
     p = st.session_state.get("tx_pending")
     if not p:
-        if st.session_state.get("tx_hasil"):
-            tampilkan_hasil_tx(st.session_state["tx_hasil"])
+        h = st.session_state.pop("tx_hasil", None)   # tampil sekali saja, tidak menempel di halaman
+        if h:
+            tampilkan_hasil_tx(h)
         return
     with st.container(key="card_antrian"):
         judul_kartu("Menunggu tanda tangan MetaMask",
@@ -717,22 +741,72 @@ def ip_lokal() -> str:
         return "localhost"
 
 
-def ambil_log(nama_event: str):
-    ev = getattr(kontrak.events, nama_event)()
+_TOPIK_EVENT = {}
+for _it in abi:
+    if _it.get("type") == "event":
+        _TOPIK_EVENT[bytes(w3.keccak(text=f'{_it["name"]}({",".join(x["type"] for x in _it["inputs"])})'))] = _it["name"]
 
-    def ambil(a, b):
-        try:
-            return ev.get_logs(from_block=a, to_block=b)
-        except TypeError:
-            return ev.get_logs(fromBlock=a, toBlock=b)
+# RPC publik (tanpa API key) sebagai cadangan membaca log: RPC gratis sering membatasi rentang block untuk eth_getLogs
+w3_cadangan = None
+if not LOKAL and RPC_BROWSER and RPC_BROWSER != RPC_URL:
+    try:
+        w3_cadangan = Web3(Web3.HTTPProvider(RPC_BROWSER, request_kwargs={"timeout": 20}))
+    except Exception:
+        w3_cadangan = None
 
-    if not LOG_CHUNK:
-        return ambil(DEPLOY_BLOCK, "latest")
-    akhir = w3.eth.block_number
+
+def _log_rentang(prov, ukuran: int, dari: int, akhir: int):
+    """Ambil semua log milik kontrak (satu permintaan per potongan, semua jenis event sekaligus)."""
+    if akhir < dari:
+        return []
+    if not ukuran:
+        return list(prov.eth.get_logs({"address": alamat_cs, "fromBlock": dari, "toBlock": akhir}))
     hasil = []
-    for a in range(DEPLOY_BLOCK, akhir + 1, LOG_CHUNK):   # potongan kecil: RPC publik membatasi rentang block
-        hasil += ambil(a, min(a + LOG_CHUNK - 1, akhir))
+    for a in range(dari, akhir + 1, ukuran):
+        hasil += prov.eth.get_logs({"address": alamat_cs, "fromBlock": a, "toBlock": min(a + ukuran - 1, akhir)})
     return hasil
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _log_semua(alamat: str, dari: int, akhir: int):
+    """Coba beberapa cara sampai ada yang berhasil: RPC utama (rentang penuh / potongan kecil), lalu RPC publik."""
+    cara = [(w3, LOG_CHUNK)]
+    if not LOKAL:
+        cara += [(w3, 0), (w3, 2000), (w3, 10)]
+        if w3_cadangan is not None:
+            cara += [(w3_cadangan, 0), (w3_cadangan, 2000)]
+    galat, dicoba = None, set()
+    for prov, ukuran in cara:
+        kunci = (id(prov), ukuran)
+        if kunci in dicoba:
+            continue
+        dicoba.add(kunci)
+        if ukuran and (akhir - dari) // ukuran > 600:   # terlalu banyak permintaan kecil
+            continue
+        try:
+            mentah = _log_rentang(prov, ukuran, dari, akhir)
+            break
+        except Exception as e:
+            galat = e
+    else:
+        raise RuntimeError(_bersihkan(str(galat))[:200] if galat else "tidak ada cara membaca log")
+    hasil = []
+    for lg in mentah:
+        nama = _TOPIK_EVENT.get(bytes(lg["topics"][0])) if lg["topics"] else None
+        if not nama:
+            continue
+        try:
+            d = getattr(kontrak.events, nama)().process_log(lg)
+        except Exception:
+            continue
+        hasil.append({"event": nama, "args": dict(d["args"]), "blockNumber": lg["blockNumber"],
+                      "logIndex": lg["logIndex"], "transactionHash": "0x" + bytes(lg["transactionHash"]).hex()})
+    return hasil
+
+
+def ambil_log(nama_event: str):
+    akhir = w3.eth.block_number
+    return [x for x in _log_semua(alamat_cs, DEPLOY_BLOCK, akhir) if x["event"] == nama_event]
 
 
 def ambil_ringkas(cert: str) -> dict:
@@ -967,13 +1041,10 @@ def ambil_jejak():
     ]
     mentah, waktu_blok = [], {}
     for nama_ev, aksi, peran_ev, pelaku, ket in spesifikasi:
-        try:
-            logs = ambil_log(nama_ev)
-        except Exception:
-            continue  # kontrak lama belum punya event ini
+        logs = ambil_log(nama_ev)   # kegagalan membaca log ditampilkan, tidak disembunyikan
         for lg in logs:
             mentah.append((lg["blockNumber"], lg["logIndex"], nama_ev, aksi, peran_ev, pelaku(lg["args"]), ket(lg["args"]),
-                           w3.to_hex(lg["transactionHash"])))
+                           lg["transactionHash"]))
     hasil = []
     for blok, idx, _, aksi, peran_ev, pel, ket, h in sorted(mentah, key=lambda x: (x[0], x[1]), reverse=True):
         if blok not in waktu_blok:
@@ -1073,6 +1144,11 @@ elif peran == PERAN_MAHASISWA:
                 "Mahasiswa", "mhs",
             )
             cert_k = st.text_input("Nomor ijazah", key="k_cert", placeholder="Contoh: IJZ-2025-001")
+            st.caption(
+                "Akun MetaMask yang aktif harus akun yang didaftarkan kampus, dan butuh sedikit ETH "
+                f"{CHAIN_NAMA} untuk biaya gas. Di pop-up MetaMask, pastikan alamat kontrak di 'Interacting with' sama dengan "
+                f"alamat di sidebar ({alamat_cs[:8]}…{alamat_cs[-6:]})." if alamat_cs else ""
+            )
             st.write("")
             if st.button("Klaim ijazah", type="primary"):
                 if not cert_k:
@@ -1122,6 +1198,8 @@ elif peran == PERAN_DASHBOARD:
         riwayat, n_mhs, galat_dash = [], 0, rapikan_error(e)
     if galat_dash:
         st.warning(f"Data belum bisa dibaca dari kontrak: {galat_dash}")
+    if not LOKAL and not DEPLOY_BLOCK:
+        st.info("Isi **DEPLOY_BLOCK** di Secrets (nomor block saat kontrak di-deploy) supaya Dashboard cepat dan tidak kena batas RPC.")
     try:
         n_verif = kontrak.functions.totalVerifikasi().call()
     except Exception:
@@ -1207,21 +1285,27 @@ else:  # PERAN_KAMPUS
             prodi = a.text_input("Program studi", key="reg_prodi")
             tahun = b.number_input("Tahun masuk", min_value=1900, max_value=2100, value=2021, step=1)
             univ = st.text_input("Universitas", value="UIN Siber Syekh Nurjati Cirebon", key="reg_univ")
-            # Pilihan wallet: daftar akun dari node Hardhat (akun yang sama dengan yang diimpor ke MetaMask).
+            # Pilihan wallet: akun MetaMask yang diizinkan ke aplikasi (+ akun node Hardhat bila lokal).
             try:
                 akun_node = list(w3.eth.accounts)
             except Exception:
                 akun_node = []
             ALAMAT_LAIN = "✏️ Ketik alamat lain…"
-            if akun_node:
-                pilihan_wallet = {
-                    f"Akun #{i}  ·  {a[:8]}…{a[-6:]}" + ("  (kampus / authority)" if i == 0 else ""): a
-                    for i, a in enumerate(akun_node)
-                }
+            pilihan_wallet = {}
+            for i_, a_ in enumerate(st.session_state.get("mm_akun_list", [])):
+                tanda = "  (akun aktif / kampus)" if a_ == akun else ""
+                pilihan_wallet[f"MetaMask  ·  {a_[:8]}…{a_[-6:]}{tanda}"] = a_
+            for i_, a_ in enumerate(akun_node):
+                if a_ not in pilihan_wallet.values():
+                    pilihan_wallet[f"Akun node #{i_}  ·  {a_[:8]}…{a_[-6:]}" + ("  (kampus / authority)" if i_ == 0 else "")] = a_
+            if pilihan_wallet:
+                label_semua = list(pilihan_wallet) + [ALAMAT_LAIN]
+                bukan_kampus = [n for n, v_ in enumerate(pilihan_wallet.values()) if v_ != akun]
                 label_pilih = st.selectbox(
-                    "Wallet mahasiswa", list(pilihan_wallet) + [ALAMAT_LAIN], key="reg_wallet_pilih",
-                    index=1 if len(akun_node) > 1 else 0,
-                    help="Pilih akun milik mahasiswa. Akun #0 dipakai kampus, jadi biasanya pilih akun #1 dan seterusnya.",
+                    "Wallet mahasiswa", label_semua, key="reg_wallet_pilih",
+                    index=bukan_kampus[0] if bukan_kampus else 0,
+                    help="Pilih akun milik mahasiswa. Akun lain belum muncul? Klik 'Ganti / izinkan akun lain' di sidebar "
+                         "lalu centang akun yang mau dipakai, atau pilih 'Ketik alamat lain'.",
                 )
                 if label_pilih == ALAMAT_LAIN:
                     wallet_mhs = st.text_input("Alamat wallet MetaMask mahasiswa", key="reg_wallet", placeholder="0x...",
