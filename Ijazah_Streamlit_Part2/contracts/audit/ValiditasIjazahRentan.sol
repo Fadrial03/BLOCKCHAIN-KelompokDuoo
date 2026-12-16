@@ -3,10 +3,10 @@
 // Dipakai test/audit-kelompok.js untuk membuktikan temuan pada versi awal.
 // =====================================================================
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 contract ValiditasIjazahRentan {
-    address public owner;
+    address public immutable owner;
 
     // SHA-256 dari file kosong. Ditolak karena file kosong apa pun akan "lolos" verifikasi.
     bytes32 private constant HASH_FILE_KOSONG =

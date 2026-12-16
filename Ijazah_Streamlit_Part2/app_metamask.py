@@ -1,8 +1,6 @@
 import hashlib
-import hmac
 import html
 import json
-import os
 import re
 import socket
 import uuid
@@ -26,7 +24,7 @@ st.set_page_config(
 # =========================================================
 CSS = """
 <style>
-/* Font Google dihapus supaya IP pengguna tidak dikirim ke pihak ketiga (privasi). Memakai font sistem. */
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@400;500;600;700&display=swap');
 
 :root{
   --ink:#111322; --paper:#fffdf6; --muted:#4b5073;
@@ -375,17 +373,12 @@ PESAN_ERROR = {
     "HashTidakValid": "Hash dokumen tidak valid.",
     "MahasiswaSudahTerdaftar": "NIM ini sudah terdaftar.",
     "MahasiswaTidakAda": "NIM belum diregistrasi.",
-    "MahasiswaSudahLulus": "Mahasiswa ini masih punya ijazah yang berlaku. Cabut dulu bila ingin menerbitkan ulang.",
+    "MahasiswaSudahLulus": "Mahasiswa ini sudah punya ijazah.",
     "IjazahSudahAda": "Nomor ijazah sudah dipakai.",
     "IjazahTidakAda": "Nomor ijazah tidak ditemukan.",
     "IjazahSudahDiklaim": "Ijazah ini sudah diklaim.",
     "IjazahSudahDicabut": "Ijazah ini sudah dicabut.",
     "DokumenSudahTerdaftar": "File PDF ini sudah pernah didaftarkan.",
-    "BukanAuthority": "Alamat ini bukan authority.",
-    "HanyaPendingOwner": "Hanya calon owner yang diajukan yang boleh menerima kepemilikan.",
-    "HanyaPenerbitAtauOwner": "Ijazah hanya boleh dicabut oleh authority yang menerbitkannya atau oleh owner.",
-    "TeksTerlaluPanjang": "Teks terlalu panjang (nomor ijazah maks. 64 karakter, alasan maks. 140).",
-    "VerifikasiSudahTercatat": "Verifikasi ini sudah pernah dicatat dari wallet ini.",
 }
 
 
@@ -682,14 +675,14 @@ def ambil_log(nama_event: str):
 
 
 def ambil_ringkas(cert: str) -> dict:
-    """Status ijazah dari kontrak. Blockchain tidak menyimpan nama/NIM/IPK."""
-    hash_d, penerbit, waktu, diklaim, dicabut = kontrak.functions.lihatStatusIjazah(cert).call()
-    return dict(cert=cert, hash=bytes(hash_d).hex(), penerbit=penerbit,
+    nim_d, nama_d, ipk_d, tgl_d = kontrak.functions.lihatDetailIjazah(cert).call()
+    _, penerbit, waktu, diklaim, dicabut = kontrak.functions.lihatStatusIjazah(cert).call()
+    return dict(cert=cert, nim=nim_d, nama=nama_d, ipk=ipk_d, tgl=tgl_d, penerbit=penerbit,
                 waktu=datetime.fromtimestamp(waktu), diklaim=diklaim, dicabut=dicabut)
 
 
 def ambil_riwayat_ijazah():
-    """Semua ijazah yang pernah diterbitkan (ID dari event, status dari fungsi view kontrak)."""
+    """Semua ijazah yang pernah diterbitkan (ID dari event, detail dari fungsi view kontrak)."""
     hasil = []
     for lg in ambil_log("IjazahDiterbitkan"):
         try:
@@ -698,8 +691,8 @@ def ambil_riwayat_ijazah():
             continue
         status = "Dicabut" if x["dicabut"] else ("Sudah diklaim" if x["diklaim"] else "Diterbitkan")
         hasil.append({
-            "No. Ijazah": x["cert"], "Dicatat": x["waktu"].strftime("%d %b %Y %H:%M"),
-            "Penerbit": x["penerbit"], "Status": status,
+            "No. Ijazah": x["cert"], "Nama": x["nama"], "NIM": x["nim"], "IPK": x["ipk"],
+            "Tanggal Lulus": x["tgl"], "Dicatat": x["waktu"].strftime("%d %b %Y %H:%M"), "Status": status,
         })
     return hasil
 
@@ -707,7 +700,7 @@ def ambil_riwayat_ijazah():
 def tampilkan_ringkasan(cert: str):
     """Hasil cepat dari catatan blockchain (tanpa PDF). Muncul otomatis saat tautan/QR dibuka."""
     try:
-        ada = kontrak.functions.ijazahAda(cert).call()
+        ada = kontrak.functions.daftarIjazah(cert).call()[9]
         x = ambil_ringkas(cert) if ada else None
     except Exception as e:
         st.error(f"Gagal membaca kontrak: {rapikan_error(e)}")
@@ -737,13 +730,15 @@ def tampilkan_ringkasan(cert: str):
 <div class="idcard {kelas}">
   <div class="bar"><span>HASIL PENCARIAN</span><span>⛓ ON-CHAIN</span></div>
   <div class="main">
-    <div class="ph">{"⛔" if x["dicabut"] else "✓"}</div>
-    <div class="info"><div class="st">Nomor ijazah</div>
-      <div class="nm">{esc(x["cert"])}</div>
+    <div class="ph">{esc(str(x["nama"]).strip()[:1].upper() or "?")}</div>
+    <div class="info"><div class="st">Nomor ijazah {esc(x["cert"])}</div>
+      <div class="nm">{esc(x["nama"])}</div><div class="nimx">NIM {esc(x["nim"])}</div>
       <div class="ket">{ket}</div></div>
     <div class="stamp">{cap}<small>{sub}</small></div>
   </div>
   <div class="grid">
+    <div><span>IPK</span>{esc(x["ipk"])}</div>
+    <div><span>Tanggal lulus</span>{esc(x["tgl"])}</div>
     <div><span>Dicatat pada</span>{x["waktu"].strftime("%d %b %Y, %H:%M")}</div>
     <div><span>Status klaim</span>{"Sudah diklaim" if x["diklaim"] else "Belum diklaim"}</div>
     <div><span>Alamat penerbit</span><div class="mono">{esc(x["penerbit"])}</div></div>
@@ -754,52 +749,20 @@ def tampilkan_ringkasan(cert: str):
     )
     if not x["dicabut"]:
         st.info("Ini hasil dari catatan blockchain. Untuk memastikan file PDF-nya juga asli, "
-                "unggah PDF di atas lalu tekan Cek sekarang. Nama, NIM, dan IPK tidak disimpan di blockchain, "
-                "jadi cocokkan dengan yang tertulis di PDF.")
+                "unggah PDF di atas lalu tekan Cek sekarang.")
 
 
-def valid_nim(teks: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z0-9.\-]{3,20}", teks.strip()))
+def valid_ipk(teks: str) -> bool:
+    t = teks.strip().replace(",", ".")
+    return bool(re.fullmatch(r"\d(\.\d{1,2})?", t)) and 0 < float(t) <= 4
 
 
-def valid_cert(teks: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z0-9._/\-]{1,64}", teks.strip()))
-
-
-def _baca_env_file() -> dict:
-    """Baca .env sederhana (KEY=VALUE) di folder aplikasi. .env TIDAK boleh ikut ke git."""
-    data = {}
-    p = Path(__file__).parent / ".env"
+def valid_tanggal(teks: str) -> bool:
     try:
-        for baris in p.read_text(encoding="utf-8").splitlines():
-            baris = baris.strip()
-            if baris and not baris.startswith("#") and "=" in baris:
-                k, v = baris.split("=", 1)
-                data[k.strip()] = v.strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return data
-
-
-def ambil_pepper():
-    """Pepper rahasia kampus untuk membuat ID anonim mahasiswa. Minimal 32 karakter."""
-    nilai = (os.environ.get("NIM_PEPPER") or _baca_env_file().get("NIM_PEPPER", "")).strip()
-    return nilai.encode("utf-8") if len(nilai) >= 32 else None
-
-
-def id_mahasiswa(nim: str, pepper: bytes) -> bytes:
-    """ID anonim di blockchain = HMAC-SHA256(NIM, pepper). Tanpa pepper, NIM tidak bisa ditebak dari data publik."""
-    return hmac.new(pepper, nim.strip().encode("utf-8"), hashlib.sha256).digest()
-
-
-def tampilkan_setup_pepper():
-    st.error("Pepper NIM belum diatur, jadi ID anonim mahasiswa belum bisa dibuat.")
-    st.markdown("1. Buat nilai acak (jalankan di terminal):")
-    st.code('python -c "import secrets; print(secrets.token_hex(32))"', language="bash")
-    st.markdown("2. Simpan di berkas `.env` di folder proyek (berkas ini **tidak boleh** di-commit):")
-    st.code("NIM_PEPPER=isi_dengan_hasil_langkah_1", language="text")
-    st.markdown("3. Hentikan Streamlit (Ctrl+C), lalu jalankan lagi.")
-    st.warning("Simpan cadangan pepper di tempat aman. Kalau hilang, mahasiswa yang sudah diregistrasi tidak bisa dikenali lagi.")
+        datetime.strptime(teks.strip(), "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
 
 
 # =========================================================
@@ -831,8 +794,10 @@ def proses_verifikasi(cert: str, pdf) -> dict:
     }
     if hasil != "TIDAK DITEMUKAN":
         try:
+            nim_d, nama_d, ipk_d, tgl_d = kontrak.functions.lihatDetailIjazah(cert).call()
             _, penerbit, waktu, diklaim, _dicabut = kontrak.functions.lihatStatusIjazah(cert).call()
-            d["detail"] = dict(penerbit=penerbit, waktu=datetime.fromtimestamp(waktu), diklaim=diklaim)
+            d["detail"] = dict(nim=nim_d, nama=nama_d, ipk=ipk_d, tgl=tgl_d, penerbit=penerbit,
+                               waktu=datetime.fromtimestamp(waktu), diklaim=diklaim)
         except Exception as e:
             d["error_detail"] = rapikan_error(e)
     return d
@@ -849,6 +814,8 @@ def buat_bukti(d: dict):
     ]
     if dt:
         baris += [
+            ("Nama", dt["nama"]), ("NIM", dt["nim"]), ("IPK", dt["ipk"]),
+            ("Tanggal lulus", dt["tgl"]),
             ("Dicatat di blockchain", dt["waktu"].strftime("%d %b %Y, %H:%M")),
             ("Alamat penerbit", dt["penerbit"]),
         ]
@@ -856,7 +823,6 @@ def buat_bukti(d: dict):
         ("SHA-256 dokumen yang dicek", d["hash"]),
         ("Alamat smart contract", d["kontrak"]),
         ("Chain ID / block saat dicek", f'{d["chain"]} / #{d["block"]}'),
-        ("Catatan", "Nama, NIM, dan IPK tidak disimpan di blockchain. Cocokkan dengan yang tertulis di PDF dan identitas pelamar."),
     ]
     nama_dasar = "bukti-verifikasi-" + "".join(c if c.isalnum() else "_" for c in d["cert"])
 
@@ -888,13 +854,19 @@ def buat_bukti(d: dict):
 
 def tampilkan_hasil(d: dict):
     kelas, cap, sub, judul, ket, _ = tampilan_status(d["hasil"])
-    inisial = {"VALID": "✓", "DICABUT": "⛔", "TIDAK DITEMUKAN": "?"}.get(d["hasil"], "!")
-    nama_html = f'<div class="nm">{esc(d["cert"])}</div><div class="ket">{ket}</div>'
-    grid_html = ""
+    inisial, nama_html, grid_html = "?", f'<div class="ket">{ket}</div>', ""
     dt = d["detail"]
     if dt:
+        inisial = esc(str(dt["nama"]).strip()[:1].upper() or "?")
+        nama_html = (
+            f'<div class="nm">{esc(dt["nama"])}</div>'
+            f'<div class="nimx">NIM {esc(dt["nim"])}</div>'
+            f'<div class="ket">{ket}</div>'
+        )
         grid_html = f"""
 <div class="grid">
+  <div><span>IPK</span>{esc(dt["ipk"])}</div>
+  <div><span>Tanggal lulus</span>{esc(dt["tgl"])}</div>
   <div><span>Dicatat pada</span>{dt["waktu"].strftime("%d %b %Y, %H:%M")}</div>
   <div><span>Status klaim</span>{"Sudah diklaim" if dt["diklaim"] else "Belum diklaim"}</div>
   <div><span>Alamat penerbit</span><div class="mono">{esc(dt["penerbit"])}</div></div>
@@ -925,9 +897,7 @@ def ambil_jejak():
     """Jejak transaksi: siapa melakukan apa, dibaca dari event kontrak."""
     spesifikasi = [
         ("AuthorityDitambahkan", "Tambah authority", "Owner", lambda a: a["authority"], lambda a: a["nama"]),
-        ("KepemilikanDipindah", "Pindah owner", "Owner", lambda a: a["baru"], lambda a: f"dari {a['lama']}"),
-        ("MahasiswaDiregistrasi", "Registrasi mahasiswa", "Authority", lambda a: a["oleh"],
-         lambda a: f"ID anonim {bytes(a['idMahasiswa']).hex()[:10]}…"),
+        ("MahasiswaDiregistrasi", "Registrasi mahasiswa", "Authority", lambda a: a["oleh"], lambda a: f"NIM {a['nim']} ({a['nama']})"),
         ("IjazahDiterbitkan", "Terbitkan ijazah", "Authority", lambda a: a["penerbit"], lambda a: a["certificateId"]),
         ("IjazahDiklaim", "Klaim ijazah", "Mahasiswa", lambda a: a["pemilik"], lambda a: a["certificateId"]),
         ("IjazahDicabut", "Cabut ijazah", "Authority", lambda a: a["oleh"], lambda a: f"{a['certificateId']} ({a['alasan']})"),
@@ -1025,11 +995,8 @@ if peran == PERAN_PERUSAHAAN:
 2. Saat kamu mengecek, aplikasi menghitung sidik jari PDF yang kamu unggah dan **mencocokkannya** dengan catatan itu.
 3. Edit satu huruf saja di PDF, sidik jarinya berubah total, jadi hasilnya **tidak cocok**.
 
-**Privasi:** blockchain bersifat publik dan permanen, jadi **nama, NIM, dan IPK tidak disimpan di sana**.
-Data itu hanya ada di dalam PDF. Mahasiswa di blockchain hanya berupa ID anonim.
-
 **Yang perlu diingat:** file PDF tidak dikirim ke blockchain, hanya sidik jarinya yang dicocokkan.
-Hasil "ASLI" berarti file itu sama dengan yang diterbitkan kampus. Tetap cocokkan **nama dan NIM yang tertulis di PDF**
+Hasil "ASLI" berarti file itu sama dengan yang diterbitkan kampus. Tetap cocokkan **nama dan NIM di hasil**
 dengan identitas pelamar, karena sistem ini tidak membuktikan siapa yang membawa berkas.
 """
             )
@@ -1167,86 +1134,107 @@ else:  # PERAN_KAMPUS
         with st.container(key="card_reg"):
             judul_kartu(
                 "Daftarkan mahasiswa",
-                "NIM tidak disimpan di blockchain. Aplikasi mengubahnya menjadi ID anonim (HMAC dengan pepper rahasia kampus), "
-                "lalu menghubungkannya dengan wallet mahasiswa.",
+                "Simpan data mahasiswa dan hubungkan dengan wallet miliknya.",
                 "Authority", "auth",
             )
-            pepper = ambil_pepper()
-            if not pepper:
-                tampilkan_setup_pepper()
+            a, b = st.columns(2, gap="large")
+            nim = a.text_input("NIM", key="reg_nim")
+            nama = b.text_input("Nama lengkap", key="reg_nama")
+            prodi = a.text_input("Program studi", key="reg_prodi")
+            tahun = b.number_input("Tahun masuk", min_value=1900, max_value=2100, value=2021, step=1)
+            univ = st.text_input("Universitas", value="UIN Siber Syekh Nurjati Cirebon", key="reg_univ")
+            # Pilihan wallet: daftar akun dari node Hardhat (akun yang sama dengan yang diimpor ke MetaMask).
+            try:
+                akun_node = list(w3.eth.accounts)
+            except Exception:
+                akun_node = []
+            ALAMAT_LAIN = "✏️ Ketik alamat lain…"
+            if akun_node:
+                pilihan_wallet = {
+                    f"Akun #{i}  ·  {a[:8]}…{a[-6:]}" + ("  (kampus / authority)" if i == 0 else ""): a
+                    for i, a in enumerate(akun_node)
+                }
+                label_pilih = st.selectbox(
+                    "Wallet mahasiswa", list(pilihan_wallet) + [ALAMAT_LAIN], key="reg_wallet_pilih",
+                    index=1 if len(akun_node) > 1 else 0,
+                    help="Pilih akun milik mahasiswa. Akun #0 dipakai kampus, jadi biasanya pilih akun #1 dan seterusnya.",
+                )
+                if label_pilih == ALAMAT_LAIN:
+                    wallet_mhs = st.text_input("Alamat wallet MetaMask mahasiswa", key="reg_wallet", placeholder="0x...",
+                                               help="Salin alamat dari MetaMask milik mahasiswa yang bersangkutan.")
+                else:
+                    wallet_mhs = pilihan_wallet[label_pilih]
+                    st.caption(f"Alamat lengkap: `{wallet_mhs}`")
             else:
-                nim = st.text_input("NIM", key="reg_nim")
                 wallet_mhs = st.text_input("Alamat wallet MetaMask mahasiswa", key="reg_wallet", placeholder="0x...",
                                            help="Salin alamat dari MetaMask milik mahasiswa yang bersangkutan.")
-                st.write("")
-                if st.button("Daftarkan mahasiswa", type="primary"):
-                    if not valid_nim(nim):
-                        st.warning("NIM tidak valid. Gunakan 3 sampai 20 karakter (huruf, angka, titik, atau strip).")
-                    elif not Web3.is_address(wallet_mhs.strip()):
-                        st.warning("Alamat wallet mahasiswa tidak valid. Salin dari MetaMask (diawali 0x, 42 karakter).")
-                    else:
-                        id_m = id_mahasiswa(nim, pepper)
-                        if kontrak.functions.daftarMahasiswa(id_m).call()[2]:
-                            st.warning(f"NIM {nim.strip()} sudah terdaftar.")
-                        else:
-                            minta_tanda_tangan(
-                                kontrak.functions.registrasiMahasiswa(id_m, Web3.to_checksum_address(wallet_mhs.strip())),
-                                f"Registrasi mahasiswa {nim.strip()}",
-                            )
+            st.write("")
+            if st.button("Daftarkan mahasiswa", type="primary"):
+                if not (nim.strip() and nama.strip() and prodi.strip() and univ.strip()):
+                    st.warning("Lengkapi NIM, nama, program studi, dan universitas.")
+                elif not Web3.is_address(wallet_mhs.strip()):
+                    st.warning("Alamat wallet mahasiswa tidak valid. Salin dari MetaMask (diawali 0x, 42 karakter).")
+                elif kontrak.functions.daftarMahasiswa(nim.strip()).call()[7]:
+                    st.warning(f"NIM {nim.strip()} sudah terdaftar.")
+                else:
+                    minta_tanda_tangan(
+                        kontrak.functions.registrasiMahasiswa(
+                            nim.strip(), nama.strip(), prodi.strip(), univ.strip(), int(tahun),
+                            Web3.to_checksum_address(wallet_mhs.strip()),
+                        ),
+                        f"Registrasi mahasiswa {nim.strip()}",
+                    )
 
     with tab_terbit:
         with st.container(key="card_terbit"):
             judul_kartu(
                 "Terbitkan ijazah",
-                "Unggah PDF ijazah. Hanya sidik jari (SHA-256) PDF yang dikirim ke blockchain. "
-                "Nama, NIM, dan IPK hanya ada di dalam PDF, tidak di blockchain.",
+                "Unggah PDF ijazah. Hanya sidik jarinya yang dikirim ke blockchain, filenya tetap di komputermu.",
                 "Authority", "auth",
             )
-            pepper = ambil_pepper()
-            if not pepper:
-                tampilkan_setup_pepper()
-            else:
-                a, b = st.columns(2, gap="large")
-                cert_id = a.text_input("Nomor ijazah", key="t_cert", placeholder="Contoh: IJZ-2025-001", max_chars=64)
-                nim_t = b.text_input("NIM mahasiswa", key="t_nim")
-                pdf_t = st.file_uploader("File PDF ijazah", type=["pdf"], key="t_pdf")
-                if pdf_t:
-                    baris_hash(hash_file(pdf_t))
-                st.write("")
-                if st.button("Terbitkan ijazah", type="primary"):
-                    galat, id_m = [], None
-                    if not pdf_t:
-                        galat.append("Unggah file PDF ijazah dulu.")
-                    if not (cert_id.strip() and nim_t.strip()):
-                        galat.append("Lengkapi nomor ijazah dan NIM.")
-                    else:
-                        if not valid_cert(cert_id):
-                            galat.append("Nomor ijazah hanya boleh huruf, angka, titik, garis miring, atau strip (maks. 64 karakter).")
-                        if not valid_nim(nim_t):
-                            galat.append("NIM tidak valid. Gunakan 3 sampai 20 karakter (huruf, angka, titik, atau strip).")
-                    if not galat:
-                        try:
-                            id_m = id_mahasiswa(nim_t, pepper)
-                            m = kontrak.functions.daftarMahasiswa(id_m).call()   # (wallet, status, terdaftar)
-                            if not m[2]:
-                                galat.append(f"NIM {nim_t.strip()} belum diregistrasi. Daftarkan dulu di tab Registrasi.")
-                            elif m[1] == 1:
-                                galat.append(f"Mahasiswa dengan NIM {nim_t.strip()} masih punya ijazah yang berlaku. "
-                                             "Cabut dulu di tab Cabut bila ingin menerbitkan ulang.")
-                            if kontrak.functions.ijazahAda(cert_id.strip()).call():
-                                galat.append(f"Nomor ijazah {cert_id.strip()} sudah dipakai.")
-                            if pdf_t and kontrak.functions.hashSudahTerdaftar(hash_file(pdf_t)).call():
-                                galat.append("File PDF ini sudah pernah didaftarkan.")
-                        except Exception as e:
-                            galat.append(f"Gagal memeriksa data di kontrak: {rapikan_error(e)}")
-                    if galat:
-                        for g in galat:
-                            st.warning(g)
-                    else:
-                        minta_tanda_tangan(
-                            kontrak.functions.terbitkanIjazah(cert_id.strip(), id_m, hash_file(pdf_t)),
-                            f"Terbitkan ijazah {cert_id.strip()}",
-                        )
+            a, b = st.columns(2, gap="large")
+            cert_id = a.text_input("Nomor ijazah", key="t_cert", placeholder="Contoh: IJZ-2025-001")
+            nim_t = b.text_input("NIM mahasiswa", key="t_nim")
+            ipk = a.text_input("IPK", key="t_ipk", placeholder="Contoh: 3.85")
+            tgl = b.text_input("Tanggal lulus", key="t_tgl", placeholder="Contoh: 2025-08-20")
+            pdf_t = st.file_uploader("File PDF ijazah", type=["pdf"], key="t_pdf")
+            if pdf_t:
+                baris_hash(hash_file(pdf_t))
+            st.write("")
+            if st.button("Terbitkan ijazah", type="primary"):
+                galat = []
+                if not pdf_t:
+                    galat.append("Unggah file PDF ijazah dulu.")
+                if not (cert_id.strip() and nim_t.strip() and ipk.strip() and tgl.strip()):
+                    galat.append("Lengkapi nomor ijazah, NIM, IPK, dan tanggal lulus.")
+                else:
+                    if not valid_ipk(ipk):
+                        galat.append("IPK tidak valid. Gunakan angka 0.01 sampai 4.00, contoh 3.85.")
+                    if not valid_tanggal(tgl):
+                        galat.append("Tanggal lulus harus berformat YYYY-MM-DD, contoh 2025-08-20.")
+                if not galat:
+                    try:
+                        m = kontrak.functions.daftarMahasiswa(nim_t.strip()).call()
+                        if not m[7]:
+                            galat.append(f"NIM {nim_t.strip()} belum diregistrasi. Daftarkan dulu di tab Registrasi.")
+                        elif m[6] == 1:
+                            galat.append(f"Mahasiswa dengan NIM {nim_t.strip()} sudah punya ijazah.")
+                        if kontrak.functions.daftarIjazah(cert_id.strip()).call()[9]:
+                            galat.append(f"Nomor ijazah {cert_id.strip()} sudah dipakai.")
+                        if kontrak.functions.hashSudahTerdaftar(hash_file(pdf_t)).call():
+                            galat.append("File PDF ini sudah pernah didaftarkan.")
+                    except Exception as e:
+                        galat.append(f"Gagal memeriksa data di kontrak: {rapikan_error(e)}")
+                if galat:
+                    for g in galat:
+                        st.warning(g)
+                else:
+                    minta_tanda_tangan(
+                        kontrak.functions.terbitkanIjazah(
+                            cert_id.strip(), nim_t.strip(), ipk.strip().replace(",", "."), tgl.strip(), hash_file(pdf_t)
+                        ),
+                        f"Terbitkan ijazah {cert_id.strip()}",
+                    )
 
     with tab_cabut:
         with st.container(key="card_cabut"):
@@ -1256,8 +1244,7 @@ else:  # PERAN_KAMPUS
                 "Authority", "auth",
             )
             cert_c = st.text_input("Nomor ijazah", key="c_cert", placeholder="Contoh: IJZ-2025-001")
-            alasan = st.text_input("Alasan pencabutan", key="c_alasan", max_chars=140)
-            st.caption("Alasan tampil publik dan tercatat permanen di blockchain. Jangan menulis nama atau data pribadi.")
+            alasan = st.text_input("Alasan pencabutan", key="c_alasan")
             st.write("")
             if st.button("Cabut ijazah", type="primary"):
                 if not (cert_c and alasan):

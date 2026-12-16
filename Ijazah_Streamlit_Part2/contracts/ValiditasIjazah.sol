@@ -1,48 +1,37 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
-/**
- * ValiditasIjazah v2 (hasil audit keamanan)
- *
- * Perubahan utama dibanding v1:
- *  - PRIVASI (F1): nama, NIM, IPK, tanggal lulus, prodi, universitas TIDAK lagi disimpan
- *    atau dipancarkan on-chain. Semua itu sudah ada di dalam PDF ijazah, dan keaslian PDF
- *    dibuktikan lewat documentHash. Mahasiswa dikenali lewat idMahasiswa = HMAC-SHA256(NIM, pepper
- *    rahasia kampus) yang dihitung di aplikasi, sehingga NIM tidak bisa ditebak dari data publik.
- *  - AKSES (A2/E3): cabutIjazah hanya oleh penerbit asli atau owner; kepemilikan bisa dipindah
- *    dengan prosedur dua langkah (ajukan lalu terima); hapusAuthority membersihkan data.
- *  - LOGIKA (D2): pencabutan membuka kembali kemungkinan penerbitan ulang (koreksi) tanpa
- *    mengizinkan PDF yang sama dipakai lagi.
- *  - INPUT (D1): panjang ID dan alasan dibatasi, hash dan alamat divalidasi.
- *  - catatVerifikasi: hanya untuk ijazah yang ada, dan satu catatan per (wallet, ijazah, hasil).
- */
 contract ValiditasIjazah {
-    address public owner;
-    address public pendingOwner;
+    address public immutable owner;
 
     // SHA-256 dari file kosong. Ditolak karena file kosong apa pun akan "lolos" verifikasi.
     bytes32 private constant HASH_FILE_KOSONG =
         0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855;
 
-    uint256 public constant MAKS_ID = 64;        // panjang maksimum nomor ijazah (byte)
-    uint256 public constant MAKS_NAMA = 64;      // panjang maksimum nama authority
-    uint256 public constant MAKS_ALASAN = 140;   // panjang maksimum alasan pencabutan
-
+    // 1. Enum status akademik
     enum StatusAkademik {
-        AKTIF,   // belum punya ijazah yang berlaku
-        LULUS    // punya ijazah yang berlaku
+        AKTIF,   // "Mahasiswa Aktif"
+        LULUS    // "Lulusan S1"
     }
 
-    // idMahasiswa = HMAC-SHA256(NIM, pepper) dihitung di aplikasi. Tidak ada data pribadi di sini.
+    // 2. Struct tipe data kustom
     struct Mahasiswa {
+        string nim;
+        string nama;
+        string programStudi;
+        string universitas;
+        uint256 tahunMasuk;
         address wallet;          // wallet pemilik ijazah (untuk klaim)
         StatusAkademik status;
         bool terdaftar;
     }
 
     struct Ijazah {
-        bytes32 idMahasiswa;
-        bytes32 documentHash;    // SHA-256 dari PDF ijazah (PDF memuat nama, NIM, IPK)
+        string certificateId;
+        string nim;
+        uint256 ipk;             // disimpan x100 (3.85 -> 385); tampilan desimal lewat lihatDetailIjazah()
+        string tanggalLulus;
+        bytes32 documentHash;    // SHA-256 dari PDF ijazah
         address penerbit;
         uint256 timestamp;
         bool diklaim;
@@ -50,7 +39,8 @@ contract ValiditasIjazah {
         bool ada;
     }
 
-    mapping(bytes32 => Mahasiswa) public daftarMahasiswa;  // idMahasiswa => data
+    // 3. Mapping
+    mapping(string => Mahasiswa) public daftarMahasiswa;   // nim => data mahasiswa
     mapping(string => Ijazah) public daftarIjazah;         // certificateId => data ijazah
     mapping(bytes32 => bool) public hashSudahTerdaftar;    // cegah dokumen yang sama didaftarkan 2x
 
@@ -58,40 +48,30 @@ contract ValiditasIjazah {
     mapping(address => bool) public isAuthority;
     mapping(address => string) public namaAuthority;
 
-    mapping(bytes32 => bool) private verifikasiTercatat;   // kunci (wallet, ijazah, hasil)
-    uint256 public totalVerifikasi;
-
-    // Events (string tidak di-index supaya nilainya terbaca di log)
+    // 4. Events (string tidak di-index supaya nilainya terbaca di log)
     event AuthorityDitambahkan(address indexed authority, string nama);
     event AuthorityDihapus(address indexed authority);
-    event KepemilikanDiajukan(address indexed dari, address indexed calon);
-    event KepemilikanDipindah(address indexed lama, address indexed baru);
-    event MahasiswaDiregistrasi(bytes32 indexed idMahasiswa, address indexed wallet, address indexed oleh);
-    event IjazahDiterbitkan(string certificateId, bytes32 idMahasiswa, bytes32 documentHash, address indexed penerbit);
+    event MahasiswaDiregistrasi(string nim, string nama, address indexed oleh);
+    event IjazahDiterbitkan(string certificateId, string nim, bytes32 documentHash, address indexed penerbit);
     event IjazahDiklaim(string certificateId, address indexed pemilik);
     event IjazahDicabut(string certificateId, string alasan, address indexed oleh);
-    event IjazahDiverifikasi(string certificateId, address indexed verifikator, bytes32 documentHash, bool valid);
 
-    // Custom errors
+    // 5. Custom errors
     error HanyaOwner();
-    error HanyaPendingOwner();
     error HanyaAuthority();
-    error HanyaPenerbitAtauOwner();
     error BukanPemilikIjazah();
-    error BukanAuthority();
     error AlamatTidakValid();
     error InputKosong();
-    error TeksTerlaluPanjang();
+    error FormatIpkTidakValid();
     error HashTidakValid();
-    error MahasiswaSudahTerdaftar(bytes32 idMahasiswa);
-    error MahasiswaTidakAda(bytes32 idMahasiswa);
-    error MahasiswaSudahLulus(bytes32 idMahasiswa);
+    error MahasiswaSudahTerdaftar(string nim);
+    error MahasiswaTidakAda(string nim);
+    error MahasiswaSudahLulus(string nim);
     error IjazahSudahAda(string certificateId);
     error IjazahTidakAda(string certificateId);
     error IjazahSudahDiklaim(string certificateId);
     error IjazahSudahDicabut(string certificateId);
     error DokumenSudahTerdaftar(bytes32 documentHash);
-    error VerifikasiSudahTercatat();
 
     constructor() {
         owner = msg.sender;
@@ -111,12 +91,11 @@ contract ValiditasIjazah {
     }
 
     // ---------------------------------------------------------
-    // Manajemen Authority dan kepemilikan
+    // Manajemen Authority (Kemdikbud, LLDIKTI, FASTIH, dst.)
     // ---------------------------------------------------------
     function tambahAuthority(address authority, string memory nama) external onlyOwner {
         if (authority == address(0)) revert AlamatTidakValid();
         if (bytes(nama).length == 0) revert InputKosong();
-        if (bytes(nama).length > MAKS_NAMA) revert TeksTerlaluPanjang();
 
         isAuthority[authority] = true;
         namaAuthority[authority] = nama;
@@ -126,80 +105,76 @@ contract ValiditasIjazah {
     function hapusAuthority(address authority) external onlyOwner {
         // owner tidak boleh mencabut dirinya sendiri agar kontrak tidak terkunci
         if (authority == owner) revert AlamatTidakValid();
-        if (!isAuthority[authority]) revert BukanAuthority();
 
         isAuthority[authority] = false;
-        delete namaAuthority[authority];
         emit AuthorityDihapus(authority);
-    }
-
-    // Pemindahan owner dua langkah: owner mengajukan, calon owner menerima dengan wallet-nya sendiri.
-    // Mencegah owner berpindah ke alamat salah ketik. Mengajukan address(0) = membatalkan pengajuan.
-    function ajukanOwnerBaru(address calon) external onlyOwner {
-        if (calon == owner) revert AlamatTidakValid();
-        pendingOwner = calon;
-        emit KepemilikanDiajukan(msg.sender, calon);
-    }
-
-    function terimaKepemilikan() external {
-        if (msg.sender != pendingOwner) revert HanyaPendingOwner();
-
-        address lama = owner;
-        owner = msg.sender;
-        pendingOwner = address(0);
-        isAuthority[msg.sender] = true;
-        if (bytes(namaAuthority[msg.sender]).length == 0) namaAuthority[msg.sender] = "Owner";
-
-        emit KepemilikanDipindah(lama, msg.sender);
     }
 
     // ---------------------------------------------------------
     // Aksi 1: Registrasi Mahasiswa (actor: Universitas)
-    // idMahasiswa = HMAC-SHA256(NIM, pepper) dari aplikasi, bukan NIM mentah.
     // ---------------------------------------------------------
-    function registrasiMahasiswa(bytes32 idMahasiswa, address wallet) external onlyAuthority {
-        if (idMahasiswa == bytes32(0)) revert InputKosong();
+    function registrasiMahasiswa(
+        string memory nim,
+        string memory nama,
+        string memory programStudi,
+        string memory universitas,
+        uint256 tahunMasuk,
+        address wallet
+    ) external onlyAuthority {
+        if (bytes(nim).length == 0 || bytes(nama).length == 0) revert InputKosong();
         if (wallet == address(0)) revert AlamatTidakValid();
-        if (daftarMahasiswa[idMahasiswa].terdaftar) revert MahasiswaSudahTerdaftar(idMahasiswa);
+        if (daftarMahasiswa[nim].terdaftar) revert MahasiswaSudahTerdaftar(nim);
+        require(tahunMasuk >= 1900 && tahunMasuk <= 2100, "Tahun masuk tidak valid");
 
-        Mahasiswa storage mhs = daftarMahasiswa[idMahasiswa];
+        Mahasiswa storage mhs = daftarMahasiswa[nim];
+        mhs.nim = nim;
+        mhs.nama = nama;
+        mhs.programStudi = programStudi;
+        mhs.universitas = universitas;
+        mhs.tahunMasuk = tahunMasuk;
         mhs.wallet = wallet;
         mhs.status = StatusAkademik.AKTIF;
         mhs.terdaftar = true;
 
-        emit MahasiswaDiregistrasi(idMahasiswa, wallet, msg.sender);
+        emit MahasiswaDiregistrasi(nim, nama, msg.sender);
     }
 
     // ---------------------------------------------------------
     // Aksi 2: Terbitkan Ijazah (actor: Universitas / Authority)
+    // ipk berupa teks desimal, contoh: "3.85" atau "3,85"
     // ---------------------------------------------------------
     function terbitkanIjazah(
         string memory certificateId,
-        bytes32 idMahasiswa,
+        string memory nim,
+        string memory ipk,
+        string memory tanggalLulus,
         bytes32 documentHash
     ) external onlyAuthority {
-        uint256 panjang = bytes(certificateId).length;
-        if (panjang == 0) revert InputKosong();
-        if (panjang > MAKS_ID) revert TeksTerlaluPanjang();
+        if (bytes(certificateId).length == 0) revert InputKosong();
         if (documentHash == bytes32(0) || documentHash == HASH_FILE_KOSONG) revert HashTidakValid();
 
-        Mahasiswa storage mhs = daftarMahasiswa[idMahasiswa];
-        if (!mhs.terdaftar) revert MahasiswaTidakAda(idMahasiswa);
-        if (mhs.status == StatusAkademik.LULUS) revert MahasiswaSudahLulus(idMahasiswa);
+        Mahasiswa storage mhs = daftarMahasiswa[nim];
+        if (!mhs.terdaftar) revert MahasiswaTidakAda(nim);
+        if (mhs.status == StatusAkademik.LULUS) revert MahasiswaSudahLulus(nim);
         if (daftarIjazah[certificateId].ada) revert IjazahSudahAda(certificateId);
         if (hashSudahTerdaftar[documentHash]) revert DokumenSudahTerdaftar(documentHash);
 
+        uint256 ipkNilai = _parseIpk(ipk);
+
         Ijazah storage ijz = daftarIjazah[certificateId];
-        ijz.idMahasiswa = idMahasiswa;
+        ijz.certificateId = certificateId;
+        ijz.nim = nim;
+        ijz.ipk = ipkNilai;
+        ijz.tanggalLulus = tanggalLulus;
         ijz.documentHash = documentHash;
         ijz.penerbit = msg.sender;
         ijz.timestamp = block.timestamp;
         ijz.ada = true;
 
         hashSudahTerdaftar[documentHash] = true;
-        mhs.status = StatusAkademik.LULUS;   // Mahasiswa Aktif -> Lulusan
+        mhs.status = StatusAkademik.LULUS;   // Mahasiswa Aktif -> Lulusan S1
 
-        emit IjazahDiterbitkan(certificateId, idMahasiswa, documentHash, msg.sender);
+        emit IjazahDiterbitkan(certificateId, nim, documentHash, msg.sender);
     }
 
     // ---------------------------------------------------------
@@ -211,31 +186,23 @@ contract ValiditasIjazah {
         if (!ijz.ada) revert IjazahTidakAda(certificateId);
         if (ijz.dicabut) revert IjazahSudahDicabut(certificateId);
         if (ijz.diklaim) revert IjazahSudahDiklaim(certificateId);
-        if (msg.sender != daftarMahasiswa[ijz.idMahasiswa].wallet) revert BukanPemilikIjazah();
+        if (msg.sender != daftarMahasiswa[ijz.nim].wallet) revert BukanPemilikIjazah();
 
         ijz.diklaim = true;
         emit IjazahDiklaim(certificateId, msg.sender);
     }
 
     // ---------------------------------------------------------
-    // Pencabutan ijazah (dibatalkan / salah terbit / terbukti bermasalah)
-    // Hanya penerbit asli atau owner. Alasan bersifat publik dan permanen:
-    // jangan menulis nama atau data pribadi.
+    // Pencabutan ijazah (dibatalkan / terbukti bermasalah)
     // ---------------------------------------------------------
     function cabutIjazah(string memory certificateId, string memory alasan) external onlyAuthority {
         if (bytes(alasan).length == 0) revert InputKosong();
-        if (bytes(alasan).length > MAKS_ALASAN) revert TeksTerlaluPanjang();
 
         Ijazah storage ijz = daftarIjazah[certificateId];
         if (!ijz.ada) revert IjazahTidakAda(certificateId);
         if (ijz.dicabut) revert IjazahSudahDicabut(certificateId);
-        if (msg.sender != ijz.penerbit && msg.sender != owner) revert HanyaPenerbitAtauOwner();
 
         ijz.dicabut = true;
-        // Buka kembali kemungkinan penerbitan ulang (koreksi). Hash dokumen lama tetap
-        // tercatat di hashSudahTerdaftar, jadi PDF yang sama tidak bisa dipakai lagi.
-        daftarMahasiswa[ijz.idMahasiswa].status = StatusAkademik.AKTIF;
-
         emit IjazahDicabut(certificateId, alasan, msg.sender);
     }
 
@@ -264,11 +231,29 @@ contract ValiditasIjazah {
         return "VALID";
     }
 
-    function ijazahAda(string memory certificateId) external view returns (bool) {
-        return daftarIjazah[certificateId].ada;
+    // Detail ijazah untuk verifikator (IPK ditampilkan desimal, contoh "3.85")
+    function lihatDetailIjazah(string memory certificateId)
+        external
+        view
+        returns (
+            string memory nim,
+            string memory nama,
+            string memory ipk,
+            string memory tanggalLulus
+        )
+    {
+        Ijazah storage ijz = daftarIjazah[certificateId];
+        if (!ijz.ada) revert IjazahTidakAda(certificateId);
+
+        return (
+            ijz.nim,
+            daftarMahasiswa[ijz.nim].nama,
+            _formatIpk(ijz.ipk),
+            ijz.tanggalLulus
+        );
     }
 
-    // Status penerbitan ijazah (tanpa data pribadi)
+    // Status penerbitan ijazah
     function lihatStatusIjazah(string memory certificateId)
         external
         view
@@ -287,25 +272,84 @@ contract ValiditasIjazah {
     }
 
     // ---------------------------------------------------------
+    // Helper: teks "3.85" / "3,85" / "4" -> angka x100 (385 / 385 / 400)
+    // ---------------------------------------------------------
+    function _parseIpk(string memory ipk) internal pure returns (uint256) {
+        bytes memory b = bytes(ipk);
+        if (b.length == 0 || b.length > 4) revert FormatIpkTidakValid();
+
+        uint256 bulat = 0;
+        uint256 pecahan = 0;
+        uint256 digitPecahan = 0;
+        bool adaPemisah = false;
+
+        for (uint256 i = 0; i < b.length; i++) {
+            uint8 c = uint8(b[i]);
+
+            if (c == 46 || c == 44) {                       // '.' atau ','
+                if (adaPemisah || i == 0) revert FormatIpkTidakValid();
+                adaPemisah = true;
+            } else if (c >= 48 && c <= 57) {                // '0'..'9'
+                uint256 digit = c - 48;
+                if (!adaPemisah) {
+                    bulat = bulat * 10 + digit;
+                } else {
+                    if (digitPecahan >= 2) revert FormatIpkTidakValid();
+                    pecahan = pecahan * 10 + digit;
+                    digitPecahan++;
+                }
+            } else {
+                revert FormatIpkTidakValid();
+            }
+        }
+
+        if (adaPemisah && digitPecahan == 0) revert FormatIpkTidakValid();   // contoh "3."
+        if (digitPecahan == 1) pecahan = pecahan * 10;                       // "3.8" -> 3.80
+
+        uint256 total = bulat * 100 + pecahan;
+        if (total == 0 || total > 400) revert FormatIpkTidakValid();
+        return total;
+    }
+
+    // Helper: 385 -> "3.85"
+    function _formatIpk(uint256 nilai) internal pure returns (string memory) {
+        uint256 pecahan = nilai % 100;
+        string memory nol = "";
+        if (pecahan < 10) nol = "0";   // 3.05 bukan 3.5
+        return string(abi.encodePacked(_toString(nilai / 100), ".", nol, _toString(pecahan)));
+    }
+
+    function _toString(uint256 v) internal pure returns (string memory) {
+        if (v == 0) return "0";
+        uint256 temp = v;
+        uint256 digits;
+        while (temp != 0) {
+            digits++;
+            temp /= 10;
+        }
+        bytes memory buffer = new bytes(digits);
+        while (v != 0) {
+            digits--;
+            buffer[digits] = bytes1(uint8(48 + (v % 10)));
+            v /= 10;
+        }
+        return string(buffer);
+    }
+
+    // ---------------------------------------------------------
     // CATAT VERIFIKASI: pengecekan yang dicatat permanen di blockchain.
     // Dipanggil lewat TRANSAKSI (wallet menandatangani), sehingga tercatat
-    // siapa yang memverifikasi, ijazah apa, dan hasilnya.
-    // Hanya untuk ijazah yang ada, dan satu catatan per (wallet, ijazah, hasil)
-    // supaya statistik dan log tidak bisa digelembungkan dengan panggilan berulang.
+    // siapa yang memverifikasi, ijazah apa, dan hasilnya. Boleh dipanggil siapa saja.
+    // cekStatusIjazah / verifikasiIjazah tetap gratis (view) untuk pengecekan cepat.
     // ---------------------------------------------------------
+    event IjazahDiverifikasi(string certificateId, address indexed verifikator, bytes32 documentHash, bool valid);
+
+    uint256 public totalVerifikasi;
+
     function catatVerifikasi(string memory certificateId, bytes32 documentHash) external returns (bool) {
         Ijazah storage ijz = daftarIjazah[certificateId];
-        if (!ijz.ada) revert IjazahTidakAda(certificateId);
-
-        bool valid = !ijz.dicabut && ijz.documentHash == documentHash;
-        bytes32 kunci = keccak256(abi.encode(msg.sender, certificateId, valid));
-        if (verifikasiTercatat[kunci]) revert VerifikasiSudahTercatat();
-        verifikasiTercatat[kunci] = true;
-
-        uint256 totalSebelumnya = totalVerifikasi;
-
+        bool valid = ijz.ada && !ijz.dicabut && ijz.documentHash == documentHash;
         totalVerifikasi += 1;
-        assert(totalVerifikasi == totalSebelumnya + 1);
         emit IjazahDiverifikasi(certificateId, msg.sender, documentHash, valid);
         return valid;
     }
