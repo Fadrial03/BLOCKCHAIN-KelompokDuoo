@@ -296,12 +296,12 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_alasan",
+          "name": "alasan",
           "type": "string"
         }
       ],
@@ -314,12 +314,12 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         },
         {
           "internalType": "bytes32",
-          "name": "_documentHash",
+          "name": "documentHash",
           "type": "bytes32"
         }
       ],
@@ -338,12 +338,12 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         },
         {
           "internalType": "bytes32",
-          "name": "_documentHash",
+          "name": "documentHash",
           "type": "bytes32"
         }
       ],
@@ -480,7 +480,7 @@
       "inputs": [
         {
           "internalType": "address",
-          "name": "_authority",
+          "name": "authority",
           "type": "address"
         }
       ],
@@ -531,7 +531,7 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         }
       ],
@@ -544,7 +544,7 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         }
       ],
@@ -578,7 +578,7 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         }
       ],
@@ -649,32 +649,32 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_nim",
+          "name": "nim",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_nama",
+          "name": "nama",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_programStudi",
+          "name": "programStudi",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_universitas",
+          "name": "universitas",
           "type": "string"
         },
         {
           "internalType": "uint256",
-          "name": "_tahunMasuk",
+          "name": "tahunMasuk",
           "type": "uint256"
         },
         {
           "internalType": "address",
-          "name": "_wallet",
+          "name": "wallet",
           "type": "address"
         }
       ],
@@ -687,12 +687,12 @@
       "inputs": [
         {
           "internalType": "address",
-          "name": "_authority",
+          "name": "authority",
           "type": "address"
         },
         {
           "internalType": "string",
-          "name": "_nama",
+          "name": "nama",
           "type": "string"
         }
       ],
@@ -705,27 +705,27 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_nim",
+          "name": "nim",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_ipk",
+          "name": "ipk",
           "type": "string"
         },
         {
           "internalType": "string",
-          "name": "_tanggalLulus",
+          "name": "tanggalLulus",
           "type": "string"
         },
         {
           "internalType": "bytes32",
-          "name": "_documentHash",
+          "name": "documentHash",
           "type": "bytes32"
         }
       ],
@@ -751,12 +751,12 @@
       "inputs": [
         {
           "internalType": "string",
-          "name": "_certificateId",
+          "name": "certificateId",
           "type": "string"
         },
         {
           "internalType": "bytes32",
-          "name": "_documentHash",
+          "name": "documentHash",
           "type": "bytes32"
         }
       ],
