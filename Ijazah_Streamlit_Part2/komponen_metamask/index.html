@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<style>
+/* Font Google dihapus supaya IP pengguna tidak dikirim ke pihak ketiga (privasi). Memakai font sistem. */
+:root{--ink:#111322;--yellow:#ffd93d;--blue:#3b5bff;--pink:#ff8fc2;--coral:#ff5a4e}
+*{box-sizing:border-box}
+body{margin:0;padding:3px 7px 9px 2px;font-family:'DM Sans',system-ui,sans-serif;color:var(--ink);background:transparent}
+.btn{width:100%;padding:.65rem 1rem;border:3px solid var(--ink);border-radius:12px;background:var(--pink);box-shadow:4px 4px 0 var(--ink);
+  font:700 .98rem 'Space Grotesk',sans-serif;cursor:pointer;color:var(--ink)}
+.btn:hover{transform:translate(2px,2px);box-shadow:2px 2px 0 var(--ink)}
+.btn:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.box{border:3px solid var(--ink);border-radius:12px;background:#fff;padding:.6rem .8rem;font-size:.84rem;line-height:1.45}
+.box.warn{background:#fff4c2}.box.err{background:#ffdcd8}.box.ok{background:#fff}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--blue);border:2px solid var(--ink);margin-right:.4rem}
+.mono{font:.72rem ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+a{color:var(--blue);font-weight:700}
+.spin{display:inline-block;width:12px;height:12px;border:3px solid var(--ink);border-top-color:transparent;border-radius:50%;animation:s .8s linear infinite;margin-right:.45rem;vertical-align:-2px}
+@keyframes s{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+</style></head>
+<body><div id="root"></div>
+<script>
+(function () {
+  var root = document.getElementById("root");
+  var args = null, started = false, lastPublished = "", sentId = null;
+
+  // ---- protokol komponen Streamlit (tanpa library tambahan) ----
+  function post(msg) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true }, msg), window.location.origin); }
+  function setHeight() { post({ type: "streamlit:setFrameHeight", height: document.body.scrollHeight + 12 }); }
+  function setValue(v) { post({ type: "streamlit:setComponentValue", value: v, dataType: "json" }); }
+
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function short(a) { return a ? a.slice(0, 6) + "…" + a.slice(-4) : "-"; }
+
+  // ---- cari MetaMask (di iframe atau di halaman induk) ----
+  function getEth() {
+    try { if (window.ethereum) return window.ethereum; } catch (e) {}
+    try { if (window.parent && window.parent.ethereum) return window.parent.ethereum; } catch (e) {}
+    try { if (window.top && window.top.ethereum) return window.top.ethereum; } catch (e) {}
+    return null;
+  }
+  function waitEth() {
+    return new Promise(function (resolve) {
+      var n = 0;
+      (function cek() {
+        var e = getEth();
+        if (e || n++ > 25) return resolve(e);
+        setTimeout(cek, 150);
+      })();
+    });
+  }
+
+  async function ensureChain(eth) {
+    var cid = await eth.request({ method: "eth_chainId" });
+    if (cid && cid.toLowerCase() === args.chain_hex.toLowerCase()) return;
+    try {
+      await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: args.chain_hex }] });
+    } catch (e) {
+      var tidakAda = e && (e.code === 4902 || e.code === -32603 || /unrecognized|not added|add/i.test(e.message || ""));
+      if (!tidakAda) throw e;
+      await eth.request({
+        method: "wallet_addEthereumChain",
+        params: [{ chainId: args.chain_hex, chainName: args.chain_nama,
+                   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: [args.rpc] }]
+      });
+    }
+  }
+
+  // ================= MODE: HUBUNGKAN DOMPET =================
+  function drawConnect(v, pesan) {
+    var html = "";
+    if (v && v.address) {
+      var benar = v.chainId === parseInt(args.chain_hex, 16);
+      html = '<div class="box ok"><span class="dot"></span><b>MetaMask terhubung</b><br><span class="mono">' + esc(short(v.address)) + '</span></div>';
+      if (!benar) html += '<button class="btn" id="b" style="margin-top:.5rem">Pindah ke ' + esc(args.chain_nama) + '</button>';
+      else html += '<button class="btn" id="g" style="margin-top:.5rem;background:#fff;font-size:.85rem;padding:.45rem .8rem">Ganti / izinkan akun lain</button>';
+    } else {
+      html = '<button class="btn" id="b">🦊 Hubungkan MetaMask</button>';
+    }
+    if (pesan) html += '<div class="box warn" style="margin-top:.5rem">' + pesan + '</div>';
+    root.innerHTML = html;
+    var b = document.getElementById("b");
+    if (b) b.onclick = hubungkan;
+    var g = document.getElementById("g");
+    if (g) g.onclick = gantiAkun;
+    setHeight();
+  }
+
+  async function publish(accs) {
+    var eth = getEth(), cid = null;
+    try { cid = parseInt(await eth.request({ method: "eth_chainId" }), 16); } catch (e) {}
+    var v = { address: (accs && accs[0]) || null, chainId: cid };
+    var s = JSON.stringify(v);
+    drawConnect(v);
+    if (s === lastPublished) return;
+    lastPublished = s;
+    setValue(v);
+  }
+
+  async function hubungkan() {
+    var eth = getEth();
+    if (!eth) return;
+    try {
+      var accs = await eth.request({ method: "eth_requestAccounts" });
+      await ensureChain(eth);
+      await publish(accs);
+    } catch (e) {
+      drawConnect(null, esc((e && e.code === 4001) ? "Koneksi dibatalkan di MetaMask." : ((e && e.message) || e)));
+    }
+  }
+
+  async function gantiAkun() {
+    var eth = getEth();
+    if (!eth) return;
+    try {
+      await eth.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+      await publish(await eth.request({ method: "eth_requestAccounts" }));
+    } catch (e) {
+      if (!(e && e.code === 4001)) drawConnect(null, esc((e && e.message) || e));
+    }
+  }
+
+  async function initConnect() {
+    root.innerHTML = '<div class="box"><span class="spin"></span>Mencari MetaMask…</div>'; setHeight();
+    var eth = await waitEth();
+    if (!eth) {
+      root.innerHTML = '<div class="box err"><b>MetaMask tidak terdeteksi.</b><br>Pasang ekstensinya di Chrome/Edge/Brave: ' +
+        '<a href="https://metamask.io/download/" target="_blank" rel="noopener">metamask.io</a>, lalu refresh halaman ini.</div>';
+      setHeight(); return;
+    }
+    try { await publish(await eth.request({ method: "eth_accounts" })); } catch (e) { drawConnect(null); }
+    if (eth.on) {
+      eth.on("accountsChanged", function (accs) { publish(accs); });
+      eth.on("chainChanged", async function () { publish(await eth.request({ method: "eth_accounts" })); });
+    }
+  }
+
+  // ================= MODE: TANDA TANGAN TRANSAKSI =================
+  function drawTx(teks, kelas, loading) {
+    root.innerHTML = '<div class="box ' + (kelas || "") + '">' + (loading ? '<span class="spin"></span>' : "") + teks + '</div>';
+    setHeight();
+  }
+  function sama(a, b) { return a && b && a.toLowerCase() === b.toLowerCase(); }
+  async function pastikanAkun(eth) {
+    var accs = await eth.request({ method: "eth_accounts" });
+    if (!accs.some(function (a) { return sama(a, args.tx.from); })) {
+      // akun ini belum diizinkan untuk situs: tampilkan pemilih akun MetaMask
+      await eth.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+      accs = await eth.request({ method: "eth_requestAccounts" });
+    }
+    if (!accs.some(function (a) { return sama(a, args.tx.from); })) {
+      throw { code: 4100, message: "Akun " + short(args.tx.from) + " belum diizinkan. Di pemilih akun MetaMask, centang akun tersebut lalu Hubungkan." };
+    }
+  }
+  // Pagar keamanan: transaksi hanya boleh ke kontrak ValiditasIjazah, tanpa ether, dengan data heksadesimal.
+  function periksaTx() {
+    var t = args.tx || {};
+    var gagal = function (m) { throw { code: -1, message: m }; };
+    if (!/^0x[0-9a-fA-F]{40}$/.test(args.kontrak || "")) gagal("Alamat kontrak tidak valid. Transaksi dibatalkan demi keamanan.");
+    if (!sama(t.to, args.kontrak)) gagal("Tujuan transaksi bukan kontrak ValiditasIjazah. Dibatalkan demi keamanan.");
+    if (t.value && !/^0x0+$/.test(t.value)) gagal("Transaksi membawa ether. Dibatalkan demi keamanan.");
+    if (!/^0x[0-9a-fA-F]*$/.test(t.data || "")) gagal("Data transaksi tidak valid. Dibatalkan demi keamanan.");
+    if (!/^0x[0-9a-fA-F]{40}$/.test(t.from || "")) gagal("Alamat pengirim tidak valid. Dibatalkan demi keamanan.");
+  }
+  async function kirim() {
+    try { periksaTx(); } catch (e0) { return selesai({ error: e0.message, code: e0.code }); }
+    drawTx("Menunggu konfirmasi di <b>MetaMask</b>… cek pop-up ekstensi, lalu tekan <b>Konfirmasi</b>.", "warn", true);
+    var eth = await waitEth();
+    if (!eth) return selesai({ error: "MetaMask tidak terdeteksi di browser ini." });
+    try {
+      await ensureChain(eth);
+      await pastikanAkun(eth);
+      var hash;
+      try {
+        hash = await eth.request({ method: "eth_sendTransaction", params: [args.tx] });
+      } catch (e1) {
+        if (e1 && e1.code === 4100) {  // izin belum diberikan: minta sekali lagi lalu coba ulang
+          await eth.request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+          await pastikanAkun(eth);
+          hash = await eth.request({ method: "eth_sendTransaction", params: [args.tx] });
+        } else { throw e1; }
+      }
+      selesai({ hash: hash });
+    } catch (e) {
+      var kode = (e && e.code) || null;
+      var pesan = (e && e.message) || String(e);
+      if (kode === 4100) pesan = "MetaMask belum mengizinkan situs ini memakai akun " + short(args.tx.from) +
+        ". Di MetaMask, hubungkan akun itu ke situs (ikon 'Connected' atau tombol 'Ganti / izinkan akun lain' di sidebar), lalu ulangi.";
+      selesai({ error: pesan, code: kode });
+    }
+  }
+  function selesai(r) {
+    r.id = args.trigger_id;
+    if (r.error) drawTx("Selesai dengan catatan: " + esc(r.error), "err");
+    else drawTx("Transaksi dikirim. Menunggu konfirmasi block…", "ok", true);
+    setValue(r);
+  }
+  function initTx() {
+    if (sentId === args.trigger_id) return;
+    sentId = args.trigger_id;
+    kirim();
+  }
+
+  // ---- terima data dari Streamlit ----
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;                       // abaikan pengirim lain
+    if (e.origin !== window.location.origin) return;              // abaikan origin lain
+    if (!e.data || e.data.type !== "streamlit:render") return;
+    args = e.data.args || {};
+    if (args.mode === "connect") { if (!started) { started = true; initConnect(); } }
+    else if (args.mode === "tx") { initTx(); }
+  });
+  post({ type: "streamlit:componentReady", apiVersion: 1 });
+  setHeight();
+})();
+</script></body></html>
+

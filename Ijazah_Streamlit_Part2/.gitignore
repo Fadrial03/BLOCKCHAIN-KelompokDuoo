@@ -1,0 +1,33 @@
+# --- Rahasia: JANGAN PERNAH di-commit ---
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+*.keystore
+
+# --- Dependensi & build ---
+node_modules
+/cache
+/artifacts
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Hasil deploy lokal (alamat berubah setiap hardhat node di-restart)
+deployment.json
+
+# TypeChain files
+/typechain
+/typechain-types
+
+# solidity-coverage files
+/coverage
+/coverage.json
+
+# Hardhat Ignition default folder for deployments against a local node
+ignition/deployments/chain-31337

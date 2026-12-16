@@ -1,0 +1,25 @@
+[theme]
+base = "light"
+primaryColor = "#3b5bff"
+backgroundColor = "#fffdf6"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#111322"
+font = "sans serif"
+
+[server]
+headless = true
+enableXsrfProtection = true
+enableCORS = true
+# Batasi ukuran unggahan PDF (MB). Bawaan 200 MB terlalu besar untuk ijazah.
+maxUploadSize = 10
+# Hanya bisa dibuka dari komputer ini (aman). Untuk demo QR dari HP di Wi-Fi yang sama,
+# ganti sementara menjadi "0.0.0.0", lalu kembalikan setelah demo.
+address = "127.0.0.1"
+
+[browser]
+# Matikan pengiriman statistik penggunaan ke Streamlit.
+gatherUsageStats = false
+
+[client]
+# Jangan tampilkan jejak error lengkap kepada pengguna.
+showErrorDetails = "none"
