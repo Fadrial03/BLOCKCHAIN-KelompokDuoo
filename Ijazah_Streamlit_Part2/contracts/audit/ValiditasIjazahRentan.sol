@@ -3,7 +3,7 @@
 // Dipakai test/audit-kelompok.js untuk membuktikan temuan pada versi awal.
 // =====================================================================
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.26;
+pragma solidity ^0.8.20;
 
 contract ValiditasIjazahRentan {
     address public owner;

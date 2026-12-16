@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.26;
+pragma solidity ^0.8.20;
 
 /**
  * ValiditasIjazah v2 (hasil audit keamanan)
@@ -17,7 +17,7 @@ pragma solidity 0.8.26;
  *  - catatVerifikasi: hanya untuk ijazah yang ada, dan satu catatan per (wallet, ijazah, hasil).
  */
 contract ValiditasIjazah {
-    address public immutable owner;
+    address public owner;
     address public pendingOwner;
 
     // SHA-256 dari file kosong. Ditolak karena file kosong apa pun akan "lolos" verifikasi.
