@@ -1,12 +1,13 @@
 import hashlib
 import html
 import json
+import os
 import re
 import socket
 import uuid
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -271,8 +272,20 @@ def hash_file(file) -> bytes:
     return hashlib.sha256(file.getvalue()).digest()
 
 
+def _bersihkan(teks: str) -> str:
+    """Hapus URL RPC (bisa memuat API key) dari pesan error sebelum ditampilkan."""
+    rpc = globals().get("RPC_URL", "")
+    if rpc:
+        teks = teks.replace(rpc, "[RPC]")
+        u = urlparse(rpc)
+        for bagian in (u.path.strip("/"), u.path.rstrip("/").split("/")[-1], u.query):
+            if len(bagian) >= 8:
+                teks = teks.replace(bagian, "***")
+    return teks
+
+
 def rapikan_error(e: Exception) -> str:
-    pesan = str(e)
+    pesan = _bersihkan(str(e))
     for kunci in ("reverted with reason string", "revert"):
         if kunci in pesan:
             pesan = pesan.split(kunci, 1)[1]
@@ -295,13 +308,29 @@ def baris_hash(h: bytes):
     )
 
 
-def baca_deployment() -> str:
-    """Ambil alamat kontrak terakhir dari deployment.json (ditulis oleh scripts/deploy.js)."""
+def _cfg(nama: str, bawaan: str = "") -> str:
+    """Pengaturan: Streamlit Secrets (di cloud) -> variabel lingkungan -> nilai bawaan (jaringan lokal)."""
     try:
-        data = json.loads(Path("deployment.json").read_text(encoding="utf-8"))
-        return str(data.get("address", "")).strip()
+        if nama in st.secrets:
+            return str(st.secrets[nama]).strip()
     except Exception:
-        return ""
+        pass
+    return (os.environ.get(nama) or bawaan).strip()
+
+
+def _baca_file_deployment() -> dict:
+    try:
+        return json.loads(Path("deployment.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def baca_deployment() -> str:
+    """Alamat kontrak: CONTRACT_ADDRESS di Secrets (cloud), atau deployment.json (ditulis scripts/deploy.js, lokal)."""
+    dari_secret = _cfg("CONTRACT_ADDRESS")
+    if dari_secret:
+        return dari_secret
+    return str(_baca_file_deployment().get("address", "")).strip()
 
 
 PERAN_PERUSAHAAN = "🏢 Perusahaan / Umum"
@@ -355,8 +384,9 @@ def pakai_alamat_deploy():
 # =========================================================
 # METAMASK: jembatan Python <-> browser
 # =========================================================
-CHAIN_ID = 31337
-CHAIN_HEX = "0x7a69"
+CHAIN_ID = int(_cfg("CHAIN_ID", "31337") or 31337)
+CHAIN_HEX = hex(CHAIN_ID)
+CHAIN_NAMA = _cfg("CHAIN_NAMA", "Hardhat Local")
 _DIR_KOMPONEN = Path(__file__).parent / "komponen_metamask"
 if not (_DIR_KOMPONEN / "index.html").exists():
     st.error("Folder komponen_metamask/ (berisi index.html) tidak ditemukan. Letakkan di folder yang sama dengan app_metamask.py.")
@@ -392,10 +422,26 @@ except Exception as e:
     st.code('python -m pip install "streamlit>=1.50" "web3>=7.0"')
     st.stop()
 
-RPC_URL = "http://127.0.0.1:8545"
-ABI_PATH = Path("artifacts/contracts/ValiditasIjazah.sol/ValiditasIjazah.json")
+# RPC_URL dipakai SERVER saja dan boleh memuat API key (simpan di Secrets, jangan di kode).
+RPC_URL = _cfg("RPC_URL", "http://127.0.0.1:8545")
+LOKAL = urlparse(RPC_URL).hostname in ("127.0.0.1", "localhost")
+# RPC untuk BROWSER (MetaMask) harus publik tanpa API key, karena dikirim ke setiap pengunjung.
+_RPC_PUBLIK = {11155111: "https://ethereum-sepolia-rpc.publicnode.com"}
+RPC_BROWSER = _cfg("RPC_BROWSER") or _RPC_PUBLIK.get(CHAIN_ID) or (RPC_URL if LOKAL else "")
+_u = urlparse(RPC_URL)
+RPC_TAMPIL = f"{_u.scheme}://{_u.netloc}"          # hanya host, tanpa path/query yang bisa berisi API key
+_EXPLORER_BAWAAN = {11155111: "https://sepolia.etherscan.io/tx/"}
+EXPLORER_TX = _cfg("EXPLORER_TX") or _EXPLORER_BAWAAN.get(CHAIN_ID, "")
+DEPLOY_BLOCK = int(_cfg("DEPLOY_BLOCK") or _baca_file_deployment().get("deployBlock", 0) or 0)
+LOG_CHUNK = int(_cfg("LOG_CHUNK", "0" if LOKAL else "2000") or 0)   # 0 = satu permintaan
+TIMEOUT_TX = 60 if LOKAL else 240
+_ABI_KANDIDAT = [
+    Path(__file__).parent / "abi" / "ValiditasIjazah.json",
+    Path("artifacts/contracts/ValiditasIjazah.sol/ValiditasIjazah.json"),
+]
+ABI_PATH = next((p for p in _ABI_KANDIDAT if p.exists()), _ABI_KANDIDAT[0])
 
-w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 5}))
+w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 5 if LOKAL else 20}))
 try:
     terhubung = w3.is_connected()
 except Exception:
@@ -431,11 +477,11 @@ with st.sidebar:
     st.markdown('<div class="side-h">Jaringan</div>', unsafe_allow_html=True)
     if terhubung:
         st.markdown('<span class="status"><i></i>Terhubung</span>', unsafe_allow_html=True)
-        st.markdown(f'<div class="cap">{esc(RPC_URL)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="cap">{esc(RPC_TAMPIL)}</div>', unsafe_allow_html=True)
 
         st.markdown('<div class="side-h">Dompet MetaMask</div>', unsafe_allow_html=True)
-        wallet = _komponen(mode="connect", chain_hex=CHAIN_HEX, chain_nama="Hardhat Local",
-                           rpc=RPC_URL, key="mm_connect", default=None)
+        wallet = _komponen(mode="connect", chain_hex=CHAIN_HEX, chain_nama=CHAIN_NAMA,
+                           rpc=RPC_BROWSER, key="mm_connect", default=None)
         if wallet and wallet.get("address"):
             akun = Web3.to_checksum_address(wallet["address"])
             chain_ok = wallet.get("chainId") == CHAIN_ID
@@ -443,7 +489,7 @@ with st.sidebar:
             st.markdown(f'<div class="addr">{akun}</div>', unsafe_allow_html=True)
             st.markdown(f'<div class="cap">Saldo: <b>{float(saldo):,.4f} ETH</b></div>', unsafe_allow_html=True)
             if not chain_ok:
-                st.warning("MetaMask belum di jaringan Hardhat Local (Chain ID 31337).")
+                st.warning(f"MetaMask belum di jaringan {CHAIN_NAMA} (Chain ID {CHAIN_ID}).")
         else:
             st.markdown('<div class="cap">Hubungkan MetaMask, lalu pilih akun sesuai peran: '
                         'authority (kampus), mahasiswa, atau perusahaan.</div>', unsafe_allow_html=True)
@@ -500,7 +546,7 @@ if terhubung:
     st.markdown(
         f'<div class="live"><span class="chip">Chain ID {w3.eth.chain_id}</span>'
         f'<span class="chip">Block terbaru #{w3.eth.block_number}</span>'
-        f'<span class="chip">{esc(RPC_URL)}</span></div>',
+        f'<span class="chip">{esc(RPC_TAMPIL)}</span></div>',
         unsafe_allow_html=True,
     )
 else:
@@ -539,13 +585,16 @@ if terhubung and alamat_valid:
 if not (terhubung and abi_ada and alamat_valid and kontrak_ada):
     panduan(
         [
-            (terhubung, "Nyalakan blockchain lokal",
-             "Jalankan <code>npx hardhat node</code> di terminal lain, lalu refresh halaman ini."),
-            (abi_ada, "Compile smart contract",
-             "Jalankan <code>npx hardhat compile</code> di folder proyek ini."),
+            (terhubung, "Nyalakan blockchain lokal" if LOKAL else "Hubungkan ke jaringan blockchain",
+             "Jalankan <code>npx hardhat node</code> di terminal lain, lalu refresh halaman ini." if LOKAL else
+             "Periksa <code>RPC_URL</code> dan <code>CHAIN_ID</code> di Streamlit Secrets (Manage app, Settings, Secrets), lalu reboot app."),
+            (abi_ada, "Compile smart contract" if LOKAL else "Berkas ABI kontrak",
+             "Jalankan <code>npx hardhat compile</code> di folder proyek ini." if LOKAL else
+             "Pastikan <code>abi/ValiditasIjazah.json</code> ada di repo GitHub."),
             (alamat_valid and kontrak_ada, "Masukkan alamat kontrak",
              "Setelah <code>hardhat node</code> di-restart, deploy ulang lalu klik tombol "
-             "<b>Pakai alamat dari deployment.json</b> di sidebar."),
+             "<b>Pakai alamat dari deployment.json</b> di sidebar." if LOKAL else
+             "Isi <code>CONTRACT_ADDRESS</code> di Streamlit Secrets dengan alamat hasil deploy ke jaringan ini."),
         ]
     )
 
@@ -558,7 +607,7 @@ FUNGSI_ADA = {i.get("name") for i in abi if i.get("type") == "function"}
 
 def jelaskan_error(e: Exception) -> str:
     """Terjemahkan error kontrak (custom error) menjadi kalimat yang mudah dipahami."""
-    pesan = str(e)
+    pesan = _bersihkan(str(e))
     for item in abi:
         if item.get("type") != "error":
             continue
@@ -576,7 +625,7 @@ def minta_tanda_tangan(fungsi, aksi: str):
         st.warning("Hubungkan MetaMask dulu lewat tombol di sidebar.")
         return
     if not chain_ok:
-        st.warning("MetaMask harus berada di jaringan Hardhat Local (Chain ID 31337).")
+        st.warning(f"MetaMask harus berada di jaringan {CHAIN_NAMA} (Chain ID {CHAIN_ID}).")
         return
     try:  # kalau kontrak akan menolak, ketahuan di sini (sebelum pop-up muncul)
         gas = fungsi.estimate_gas({"from": akun})
@@ -605,6 +654,8 @@ def tampilkan_hasil_tx(h: dict):
         )
         st.caption("Transaction hash (klik ikon salin di kanan atas kotak):")
         st.code(h["hash"], language="text")
+        if EXPLORER_TX:
+            st.link_button("Lihat di block explorer", EXPLORER_TX + h["hash"])
         st.caption("Transaksi ini tercatat di menu Dashboard, bagian Jejak transaksi.")
     elif h["status"] == "dibatalkan":
         st.warning(f"{h['aksi']}: {h['pesan']}")
@@ -625,7 +676,7 @@ def tampilkan_antrian_tx():
         judul_kartu("Menunggu tanda tangan MetaMask",
                     f"{esc(p['aksi'])}. Cek pop-up MetaMask lalu tekan <b>Konfirmasi</b>.", "MetaMask", "mhs")
         hasil = _komponen(mode="tx", tx=p["tx"], trigger_id=p["id"], chain_hex=CHAIN_HEX, kontrak=alamat_cs,
-                          chain_nama="Hardhat Local", rpc=RPC_URL, key="mm_tx_" + p["id"], default=None)
+                          chain_nama=CHAIN_NAMA, rpc=RPC_BROWSER, key="mm_tx_" + p["id"], default=None)
         if st.button("Batalkan permintaan", key="batal_" + p["id"]):
             st.session_state.pop("tx_pending", None)
             st.rerun()
@@ -635,16 +686,16 @@ def tampilkan_antrian_tx():
             batal = hasil.get("code") == 4001
             st.session_state["tx_hasil"] = dict(
                 status="dibatalkan" if batal else "gagal", aksi=p["aksi"],
-                pesan="Transaksi dibatalkan di MetaMask." if batal else str(hasil["error"]))
+                pesan="Transaksi dibatalkan di MetaMask." if batal else _bersihkan(str(hasil["error"])))
         else:
             try:
                 with st.spinner("⏳ Menunggu konfirmasi block..."):
-                    rc = w3.eth.wait_for_transaction_receipt(hasil["hash"], timeout=60)
+                    rc = w3.eth.wait_for_transaction_receipt(hasil["hash"], timeout=TIMEOUT_TX)
                 st.session_state["tx_hasil"] = dict(
                     status="berhasil" if rc["status"] == 1 else "gagal", aksi=p["aksi"], hash=hasil["hash"],
                     block=rc["blockNumber"], gas=rc["gasUsed"], dari=p["tx"]["from"], pesan="")
             except Exception as e:
-                st.session_state["tx_hasil"] = dict(status="gagal", aksi=p["aksi"], pesan=str(e)[:200])
+                st.session_state["tx_hasil"] = dict(status="gagal", aksi=p["aksi"], pesan=_bersihkan(str(e))[:200])
         st.rerun()
 
 
@@ -668,10 +719,20 @@ def ip_lokal() -> str:
 
 def ambil_log(nama_event: str):
     ev = getattr(kontrak.events, nama_event)()
-    try:
-        return ev.get_logs(from_block=0)
-    except TypeError:
-        return ev.get_logs(fromBlock=0)
+
+    def ambil(a, b):
+        try:
+            return ev.get_logs(from_block=a, to_block=b)
+        except TypeError:
+            return ev.get_logs(fromBlock=a, toBlock=b)
+
+    if not LOG_CHUNK:
+        return ambil(DEPLOY_BLOCK, "latest")
+    akhir = w3.eth.block_number
+    hasil = []
+    for a in range(DEPLOY_BLOCK, akhir + 1, LOG_CHUNK):   # potongan kecil: RPC publik membatasi rentang block
+        hasil += ambil(a, min(a + LOG_CHUNK - 1, akhir))
+    return hasil
 
 
 def ambil_ringkas(cert: str) -> dict:
@@ -1028,7 +1089,7 @@ elif peran == PERAN_MAHASISWA:
             )
             cert_s = st.text_input("Nomor ijazah", key="s_cert", placeholder="Contoh: IJZ-2025-001")
             basis = st.text_input(
-                "Alamat aplikasi ini", key="s_basis", value=f"http://{ip_lokal()}:8501",
+                "Alamat aplikasi ini", key="s_basis", value=_cfg("APP_URL") or f"http://{ip_lokal()}:8501",
                 help="Pakai alamat IP laptop (bukan localhost) supaya bisa dibuka dari HP di Wi-Fi yang sama.",
             )
             if cert_s.strip():
@@ -1036,8 +1097,11 @@ elif peran == PERAN_MAHASISWA:
                 st.markdown("**Tautan verifikasi**")
                 st.code(tautan, language="text")
                 st.link_button("Buka halaman verifikasi ini", tautan)
-                st.caption("Agar QR bisa discan dari HP: HP dan laptop harus satu Wi-Fi, dan izinkan Python di firewall Windows. "
-                           "Kalau mencoba di laptop yang sama, ganti alamat di atas menjadi http://localhost:8501.")
+                st.caption(
+                    "Agar QR bisa discan dari HP: HP dan laptop harus satu Wi-Fi, dan izinkan Python di firewall Windows. "
+                    "Kalau mencoba di laptop yang sama, ganti alamat di atas menjadi http://localhost:8501."
+                    if LOKAL else
+                    "Tautan ini bisa dibuka dari perangkat mana pun. Isi APP_URL di Secrets dengan alamat aplikasi ini agar otomatis terisi.")
                 try:
                     import io
 
@@ -1253,4 +1317,4 @@ else:  # PERAN_KAMPUS
                     minta_tanda_tangan(kontrak.functions.cabutIjazah(cert_c.strip(), alasan.strip()), f"Cabut ijazah {cert_c.strip()}")
 
 st.write("")
-st.caption("CekIjazah • Hardhat • Smart Contract ValiditasIjazah • Streamlit")
+st.caption(f"CekIjazah • {CHAIN_NAMA} • Smart Contract ValiditasIjazah • Streamlit")

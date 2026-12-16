@@ -12,9 +12,9 @@ enableXsrfProtection = true
 enableCORS = true
 # Batasi ukuran unggahan PDF (MB). Bawaan 200 MB terlalu besar untuk ijazah.
 maxUploadSize = 10
-# Hanya bisa dibuka dari komputer ini (aman). Untuk demo QR dari HP di Wi-Fi yang sama,
-# ganti sementara menjadi "0.0.0.0", lalu kembalikan setelah demo.
-address = "127.0.0.1"
+# JANGAN menambahkan "address" di sini: di Streamlit Cloud itu bisa membuat aplikasi tidak bisa diakses.
+# Untuk lokal yang hanya bisa dibuka dari komputer ini, jalankan:
+#   streamlit run app_metamask.py --server.address 127.0.0.1
 
 [browser]
 # Matikan pengiriman statistik penggunaan ke Streamlit.
